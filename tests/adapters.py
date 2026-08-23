@@ -9,6 +9,23 @@ import torch
 from jaxtyping import Bool, Float, Int
 from torch import Tensor
 
+from cs336_basics.adamw import AdamW
+from cs336_basics.attention import Attention
+from cs336_basics.bpe_tokenizer import BpeTokenizer
+from cs336_basics.cross_entropy import CrossEntropy
+from cs336_basics.embedding import Embedding
+from cs336_basics.linerar import Linear
+from cs336_basics.multihead_attention import MultiHeadAttention
+from cs336_basics.rmsnorm import RMSNorm
+from cs336_basics.roep import RoEP
+from cs336_basics.softmax import Softmax
+from cs336_basics.swi_glu import SwiGLU
+from cs336_basics.tokenizer import Tokenizer
+from cs336_basics.transformer import Transformer
+from cs336_basics.transformer_lm import TransformerLM
+from cs336_basics.transformer_lm import _copy_param
+from cs336_basics.utils import lr_schedule, grad_clip, get_batch, save_checkpoint, load_checkpoint
+
 
 def run_linear(
     d_in: int,
@@ -28,8 +45,10 @@ def run_linear(
     Returns:
         Float[Tensor, "... d_out"]: The transformed output of your linear module.
     """
-
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = Linear(d_in, d_out, dtype = torch.float32, device=device)
+    model.W = torch.nn.Parameter(weights.to(device))
+    return model.forward(in_features)
 
 
 def run_embedding(
@@ -50,8 +69,10 @@ def run_embedding(
     Returns:
         Float[Tensor, "... d_model"]: Batch of embeddings returned by your Embedding layer.
     """
-
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = Embedding(vocab_size, d_model , dtype = torch.float32, device = device)
+    model.weights = torch.nn.Parameter(weights.to(device))
+    return model.forward(token_ids)
 
 
 def run_swiglu(
@@ -83,7 +104,12 @@ def run_swiglu(
     # swiglu.w1.weight.data = w1_weight
     # swiglu.w2.weight.data = w2_weight
     # swiglu.w3.weight.data = w3_weight
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = SwiGLU(d_model,d_ff, device =device)
+    model.W1.W =  torch.nn.Parameter(w1_weight.to(device))
+    model.W2.W = torch.nn.Parameter(w2_weight.to(device))
+    model.W3.W = torch.nn.Parameter(w3_weight.to(device))
+    return model(in_features)
 
 
 def run_scaled_dot_product_attention(
@@ -104,7 +130,10 @@ def run_scaled_dot_product_attention(
     Returns:
         Float[Tensor, " ... queries d_v"]: Output of SDPA
     """
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    d_k = Q.shape[-1]
+    model = Attention(d_k)
+    return model.forward(Q, K,V, mask)
 
 
 def run_multihead_self_attention(
@@ -138,7 +167,13 @@ def run_multihead_self_attention(
         Float[Tensor, " ... sequence_length d_out"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = MultiHeadAttention(d_model=d_model,nums_head=num_heads,device=device)
+    model.K.W = torch.nn.Parameter(k_proj_weight.to(device))
+    model.Q.W = torch.nn.Parameter(q_proj_weight.to(device))
+    model.V.W = torch.nn.Parameter(v_proj_weight.to(device))
+    model.O.W = torch.nn.Parameter(o_proj_weight.to(device))
+    return model.forward(in_features)
 
 
 def run_multihead_self_attention_with_rope(
@@ -178,7 +213,15 @@ def run_multihead_self_attention_with_rope(
         Float[Tensor, " ... sequence_length d_out"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = MultiHeadAttention(d_model=d_model,nums_head=num_heads,theta= theta, max_seq_len= max_seq_len, device=device)
+    model.K.W = torch.nn.Parameter(k_proj_weight.to(device))
+    model.Q.W = torch.nn.Parameter(q_proj_weight.to(device))
+    model.V.W = torch.nn.Parameter(v_proj_weight.to(device))
+    model.O.W = torch.nn.Parameter(o_proj_weight.to(device))
+
+    return model.forward(in_features)
+
 
 
 def run_rope(
@@ -200,7 +243,10 @@ def run_rope(
     Returns:
         Float[Tensor, " ... sequence_length d_k"]: Tensor with RoPEd input.
     """
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = RoEP(theta,d_k, max_seq_len, device)
+    return model.forward(in_query_or_key, token_positions)
+
 
 
 def run_transformer_block(
@@ -273,7 +319,24 @@ def run_transformer_block(
         Float[Tensor, "batch sequence_length d_model"] Tensor with the output of
         running the Transformer block on the input features while using RoPE.
     """
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = Transformer(    d_model= d_model,
+                    num_heads= num_heads,
+                    d_ff= d_ff,
+                                            theta= theta, max_seq_len=max_seq_len,
+                            device= device)
+    model.mltAtn.Q.W = torch.nn.Parameter(weights['attn.q_proj.weight'].to(device))
+    model.mltAtn.K.W = torch.nn.Parameter(weights['attn.k_proj.weight'].to(device))
+    model.mltAtn.V.W = torch.nn.Parameter(weights['attn.v_proj.weight'].to(device))
+    model.mltAtn.O.W = torch.nn.Parameter(weights['attn.output_proj.weight'].to(device))
+    model.rmsNorm1.weight= torch.nn.Parameter(weights['ln1.weight'].to(device))
+    model.rmsNorm2.weight = torch.nn.Parameter(weights['ln2.weight'].to(device))
+    model.swiglu.W1.W = torch.nn.Parameter(weights['ffn.w1.weight'].to(device))
+    model.swiglu.W2.W = torch.nn.Parameter(weights['ffn.w2.weight'].to(device))
+    model.swiglu.W3.W = torch.nn.Parameter(weights['ffn.w3.weight'].to(device))
+    B, S, _ = in_features.shape
+    positions = torch.arange(S, device=device).expand(B, S)
+    return model.forward(in_features, positions)
 
 
 def run_transformer_lm(
@@ -300,7 +363,7 @@ def run_transformer_lm(
         num_heads (int): Number of heads to use in multi-headed attention. `d_model` must be
             evenly divisible by `num_heads`.
         d_ff (int): Dimensionality of the feed-forward inner layer (section 3.3).
-        rope_theta (float): The RoPE $\Theta$ parameter.
+        rope_theta (float): The RoPE $Theta$ parameter.
         weights (dict[str, Tensor]):
             State dict of our reference implementation. {num_layers} refers to an
             integer between `0` and `num_layers - 1` (the layer index).
@@ -355,8 +418,38 @@ def run_transformer_lm(
         Float[Tensor, "batch_size sequence_length vocab_size"]: Tensor with the predicted unnormalized
         next-word distribution for each token.
     """
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = TransformerLM(vocab_size,context_length,d_model,num_layers,num_heads,d_ff,rope_theta, device, None)
+    # 2) copy token embedding
+    _copy_param(model.embedding.weights, weights["token_embeddings.weight"].to(device))
 
+    # 3) copy per-layer weights
+    for layer_idx in range(num_layers):
+        pfx = f"layers.{layer_idx}."
+        block = model.layers[layer_idx]
+
+        # attention
+        _copy_param(block.mltAtn.Q.W, weights[pfx + "attn.q_proj.weight"].to(device))
+        _copy_param(block.mltAtn.K.W, weights[pfx + "attn.k_proj.weight"].to(device))
+        _copy_param(block.mltAtn.V.W, weights[pfx + "attn.v_proj.weight"].to(device))
+        _copy_param(block.mltAtn.O.W, weights[pfx + "attn.output_proj.weight"].to(device))
+
+        # RMSNorm
+        _copy_param(block.rmsNorm1.weight, weights[pfx + "ln1.weight"].to(device))
+        _copy_param(block.rmsNorm2.weight, weights[pfx + "ln2.weight"].to(device))
+
+        # feed-forward (SwiGLU)
+        _copy_param(block.swiglu.W1.W, weights[pfx + "ffn.w1.weight"].to(device))
+        _copy_param(block.swiglu.W2.W, weights[pfx + "ffn.w2.weight"].to(device))
+        _copy_param(block.swiglu.W3.W, weights[pfx + "ffn.w3.weight"].to(device))
+
+    # 4) final layer-norm and linear
+    _copy_param(model.norm.weight, weights["ln_final.weight"].to(device))
+    _copy_param(model.linear.W, weights["lm_head.weight"].to(device))
+
+    # 5) forward pass
+    with torch.no_grad():
+        return model.forward(in_indices)
 
 def run_rmsnorm(
     d_model: int,
@@ -378,7 +471,10 @@ def run_rmsnorm(
         Float[Tensor,"... d_model"]: Tensor of with the same shape as `in_features` with the output of running
         RMSNorm of the `in_features`.
     """
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = RMSNorm(d_model, eps, dtype = in_features.dtype ,device= device)
+    model.weight = torch.nn.Parameter(weights.to(device))
+    return model.forward(in_features)
 
 
 def run_silu(in_features: Float[Tensor, " ..."]) -> Float[Tensor, " ..."]:
@@ -392,7 +488,8 @@ def run_silu(in_features: Float[Tensor, " ..."]) -> Float[Tensor, " ..."]:
         Float[Tensor,"..."]: of with the same shape as `in_features` with the output of applying
         SiLU to each element.
     """
-    raise NotImplementedError
+    model = SwiGLU(1,2)
+    return model.silu(in_features)
 
 
 def run_get_batch(
@@ -415,7 +512,9 @@ def run_get_batch(
         is the sampled input sequences, and the second tuple item is the corresponding
         language modeling labels.
     """
-    raise NotImplementedError
+    return get_batch(
+        dataset, batch_size, context_length, device
+    )
 
 
 def run_softmax(in_features: Float[Tensor, " ..."], dim: int) -> Float[Tensor, " ..."]:
@@ -431,7 +530,9 @@ def run_softmax(in_features: Float[Tensor, " ..."], dim: int) -> Float[Tensor, "
         Float[Tensor, "..."]: Tensor of with the same shape as `in_features` with the output of
         softmax normalizing the specified `dim`.
     """
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = Softmax(dim, device=device)
+    return model.forward(in_features)
 
 
 def run_cross_entropy(
@@ -449,7 +550,9 @@ def run_cross_entropy(
     Returns:
         Float[Tensor, ""]: The average cross-entropy loss across examples.
     """
-    raise NotImplementedError
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model= CrossEntropy()
+    return model.forward(inputs, targets)
 
 
 def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: float) -> None:
@@ -461,14 +564,14 @@ def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm:
 
     The gradients of the parameters (parameter.grad) should be modified in-place.
     """
-    raise NotImplementedError
+    grad_clip(parameters, max_l2_norm)
 
 
 def get_adamw_cls() -> Any:
     """
     Returns a torch.optim.Optimizer that implements AdamW.
     """
-    raise NotImplementedError
+    return AdamW
 
 
 def run_get_lr_cosine_schedule(
@@ -496,7 +599,7 @@ def run_get_lr_cosine_schedule(
     Returns:
         Learning rate at the given iteration under the specified schedule.
     """
-    raise NotImplementedError
+    return lr_schedule( it,max_learning_rate, min_learning_rate,warmup_iters,  cosine_cycle_iters)
 
 
 def run_save_checkpoint(
@@ -515,7 +618,12 @@ def run_save_checkpoint(
             we've completed.
         out (str | os.PathLike | BinaryIO | IO[bytes]): Path or file-like object to serialize the model, optimizer, and iteration to.
     """
-    raise NotImplementedError
+    save_checkpoint(
+        model,
+    optimizer,
+    iteration,
+    out
+    )
 
 
 def run_load_checkpoint(
@@ -536,7 +644,15 @@ def run_load_checkpoint(
     Returns:
         int: the previously-serialized number of iterations.
     """
-    raise NotImplementedError
+
+    # ckpt = torch.load("/tmp/pytest-of-jmarthur/pytest-3/test_checkpointing0/checkpoint.pt", map_location="cpu")
+    # print(ckpt)
+    # print(type(ckpt))
+    return load_checkpoint(
+        src,
+    model,
+    optimizer
+    )
 
 
 def get_tokenizer(
@@ -559,7 +675,7 @@ def get_tokenizer(
     Returns:
         A BPE tokenizer that uses the provided vocab, merges, and special tokens.
     """
-    raise NotImplementedError
+    return Tokenizer(vocab, merges, special_tokens)
 
 
 def run_train_bpe(
@@ -589,4 +705,5 @@ def run_train_bpe(
                 representing that <token1> was merged with <token2>.
                 Merges are ordered by order of creation.
     """
-    raise NotImplementedError
+    bpe = BpeTokenizer(input_path,vocab_size,special_tokens)
+    return bpe.train_bpe()
